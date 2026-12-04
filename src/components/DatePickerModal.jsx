@@ -34,7 +34,12 @@ function parseDate(s) {
   return { year: Number(m[1]), month: Number(m[2]) - 1, day: Number(m[3]) }
 }
 
-export default function DatePickerModal({ isOpen, value, min, max, onClose, onConfirm }) {
+export default function DatePickerModal({
+  isOpen, value, min, max, onClose, onConfirm,
+  title = '选择日期',
+  description = null,
+  confirmText = '确定',
+}) {
   const [draft, setDraft] = useState(value)
   const [view, setView] = useState({ year: 2020, month: 0 })
 
@@ -113,13 +118,18 @@ export default function DatePickerModal({ isOpen, value, min, max, onClose, onCo
         onClick={(e) => e.stopPropagation()}
       >
         {/* 顶部：标题 + 快捷键 */}
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-base font-bold text-ink-900">选择日期</h2>
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-ink-900">{title}</h2>
+            {description && (
+              <p className="mt-1 text-xs leading-relaxed text-ink-400">{description}</p>
+            )}
+          </div>
           {(max || min) && (
             <button
               type="button"
               onClick={jumpToQuick}
-              className="rounded-lg bg-gold-100 px-3 py-1 text-xs font-medium text-gold-700 transition-colors hover:bg-gold-500/20"
+              className="shrink-0 rounded-lg bg-gold-100 px-3 py-1 text-xs font-medium text-gold-700 transition-colors hover:bg-gold-500/20"
             >
               {/* 有 max（补卡）或 min 恰为今天（待办）时是「今天」；min 为自定义起始日时改叫「起始日」 */}
               {max || min === getTodayStr() ? '今天' : '起始日'}
@@ -231,7 +241,7 @@ export default function DatePickerModal({ isOpen, value, min, max, onClose, onCo
               isValid ? 'bg-primary-500 hover:bg-primary-600' : 'cursor-not-allowed bg-primary-300'
             }`}
           >
-            确定
+            {confirmText}
           </button>
         </div>
       </div>
