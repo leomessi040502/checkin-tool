@@ -3,9 +3,18 @@ import { Plus } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { withTimeoutToast } from '../utils/apiWrapper'
 import { useAuth } from '../context/AuthContext'
-import { getTodayStr, getDaysRemaining } from '../utils/date'
+import { getTodayStr, getDaysRemaining, formatDateStr, formatChineseDate } from '../utils/date'
 import GoalCard from '../components/GoalCard'
 import GoalFormModal from '../components/GoalFormModal'
+import DatePickerModal from '../components/DatePickerModal'
+import { getRestartBlockReason } from '../utils/goalRestart'
+
+/** 重新开始弹窗的默认新截止日：今天 + 7 天 */
+function getDefaultRestartDate() {
+  const d = new Date()
+  d.setDate(d.getDate() + 7)
+  return formatDateStr(d)
+}
 
 /** 计算有效状态（用于显示） */
 function getEffectiveStatus(goal, currentCount) {
@@ -32,6 +41,7 @@ function GoalsPage() {
   const [deleting, setDeleting] = useState(false)
   const [finishTarget, setFinishTarget] = useState(null)
   const [finishing, setFinishing] = useState(false)
+  const [restartTarget, setRestartTarget] = useState(null)
   const [toast, setToast] = useState('')
 
   const showToast = (msg) => {
@@ -225,18 +235,51 @@ function GoalsPage() {
     }
   }
 
-  /** 终态恢复为进行中：恢复后由系统按实际打卡数据重新自动判定 */
+  /** 终态恢复为进行中：
+   *  - 已过期/提前结束的周期目标：弹窗选新截止日，一次写入 status + end_date，避免弹回 expired
+   *  - 其余目标：先做拦截检查（次数已达标 / 已完成周期目标截止日已过），否则直接恢复
+   *  状态写 active 后，012 触发器自动让关联待办恢复未完成
+   */
   const handleRestart = async (goal) => {
     if (user?.id !== goal.user_id) {
       showToast('仅创建者可操作该目标')
       return
     }
+    const currentCount = progressMap[goal.id] || 0
+    const blockReason = getRestartBlockReason(goal, currentCount, getTodayStr())
+    if (blockReason) {
+      showToast(blockReason)
+      return
+    }
+
+    if (goal.status === 'expired' && goal.type === 'periodic') {
+      setRestartTarget(goal)
+      return
+    }
+
     try {
       const { error } = await withTimeoutToast(supabase
         .from('goals')
         .update({ status: 'active' })
         .eq('id', goal.id))
       if (error) throw error
+      showToast('已恢复为进行中')
+      fetchData()
+    } catch {
+      showToast('操作失败，请重试')
+    }
+  }
+
+  /** 弹窗确认：一次更新 status 与新 end_date，不出现「先 active 又被判回 expired」的中间态 */
+  const confirmRestart = async (newEndDate) => {
+    if (!restartTarget) return
+    try {
+      const { error } = await withTimeoutToast(supabase
+        .from('goals')
+        .update({ status: 'active', end_date: newEndDate })
+        .eq('id', restartTarget.id))
+      if (error) throw error
+      setRestartTarget(null)
       showToast('已恢复为进行中')
       fetchData()
     } catch {
@@ -397,6 +440,22 @@ function GoalsPage() {
         onSuccess={handleModalSuccess}
         initialData={editingGoal}
         currentUserId={user?.id}
+      />
+
+      {/* 重新开始：过期周期目标选新截止日 */}
+      <DatePickerModal
+        isOpen={!!restartTarget}
+        value={getDefaultRestartDate()}
+        min={getTodayStr()}
+        title="重新开始目标"
+        description={restartTarget
+          ? `为目标「${restartTarget.title}」选择新的截止日（${restartTarget.end_date
+            ? `原截止日：${formatChineseDate(restartTarget.end_date)}`
+            : '原未设置截止日'}）`
+          : null}
+        confirmText="确认重新开始"
+        onClose={() => setRestartTarget(null)}
+        onConfirm={confirmRestart}
       />
 
       {/* 删除确认弹窗 */}
