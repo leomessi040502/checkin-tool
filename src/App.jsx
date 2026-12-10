@@ -1,5 +1,5 @@
 import { Suspense, lazy } from 'react'
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { Routes, Route, useLocation } from 'react-router-dom'
 import { AuthProvider } from './context/AuthContext'
 import ProtectedRoute from './components/ProtectedRoute'
 import BottomNav from './components/BottomNav'
@@ -10,6 +10,7 @@ import Toast from './components/Toast'
 const LoginPage = lazy(() => import('./pages/LoginPage'))
 const CheckinPage = lazy(() => import('./pages/CheckinPage'))
 const TasksPage = lazy(() => import('./pages/TasksPage'))
+const CountdownPage = lazy(() => import('./pages/CountdownPage'))
 const GoalsPage = lazy(() => import('./pages/GoalsPage'))
 const StatsPage = lazy(() => import('./pages/StatsPage'))
 const ProfilePage = lazy(() => import('./pages/ProfilePage'))
@@ -37,8 +38,8 @@ function App() {
               <Route path="/login" element={<LoginPage />} />
               <Route path="/" element={<ProtectedRoute><CheckinPage /></ProtectedRoute>} />
               <Route path="/tasks" element={<ProtectedRoute><TasksPage /></ProtectedRoute>} />
-              {/* 旧倒计时路由重定向（兼容历史收藏/缓存页面） */}
-              <Route path="/countdown" element={<Navigate to="/tasks?tab=countdown" replace />} />
+              {/* 倒计时独立页面（原 /tasks?tab=countdown，旧链接直达） */}
+              <Route path="/countdown" element={<ProtectedRoute><CountdownPage /></ProtectedRoute>} />
               <Route path="/goals" element={<ProtectedRoute><GoalsPage /></ProtectedRoute>} />
               <Route path="/stats" element={<ProtectedRoute><StatsPage /></ProtectedRoute>} />
               <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />

@@ -211,7 +211,17 @@ function ProfilePage() {
 
       {/* 打卡统计 */}
       <div className="card mb-6 p-4">
-        <h2 className="section-title mb-3">打卡统计</h2>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="section-title">打卡统计</h2>
+          {/* 完整统计入口（2026-12-10 导航重构：统计从底栏移入「我的」） */}
+          <button
+            type="button"
+            onClick={() => navigate('/stats')}
+            className="text-xs text-primary-600 transition-colors hover:text-primary-800"
+          >
+            查看全部 ›
+          </button>
+        </div>
         {loading ? (
           <div className="py-6 text-center text-sm text-ink-400">加载中…</div>
         ) : (
