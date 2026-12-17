@@ -1,4 +1,4 @@
-import { runDailyReminder } from './reminder.js'
+import { runDailyReminder, pushPlus } from './reminder.js'
 
 // 手机端直连 *.supabase.co 会被连接重置，改由本站 Worker 代发请求。
 // 项目只用到 Auth(/auth/v1/*) 与 PostgREST(/rest/v1/*)，其余路径一律不转发。
@@ -62,6 +62,51 @@ async function proxyToSupabase(request, env, url) {
   return new Response(upstream.body, { status: upstream.status, headers: resHeaders })
 }
 
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  })
+}
+
+/**
+ * 用户自助测试提醒：用调用方自己的登录凭证去查自己的 token。
+ * 不依赖 service_role —— PostgREST 的 RLS 保证只返回本人那一行。
+ */
+async function handleTestMe(request, env) {
+  const auth = request.headers.get('authorization')
+  const apikey = request.headers.get('apikey')
+  if (!auth || !apikey) return jsonResponse({ ok: false, error: 'unauthorized' }, 401)
+
+  let token = null
+  try {
+    const res = await fetch(`${env.SUPABASE_URL}/rest/v1/user_reminders?select=push_token&limit=1`, {
+      headers: { apikey, authorization: auth, accept: 'application/json' },
+    })
+    if (!res.ok) {
+      return jsonResponse({ ok: false, error: `读取提醒配置失败（${res.status}）` }, 502)
+    }
+    const rows = await res.json()
+    token = rows?.[0]?.push_token || null
+  } catch (err) {
+    return jsonResponse({ ok: false, error: `读取提醒配置失败：${String(err?.message || err)}` }, 502)
+  }
+
+  if (!token) return jsonResponse({ ok: false, error: '尚未保存 token' }, 400)
+
+  const siteUrl = env.SITE_URL || 'https://check-intool.online'
+  const content = [
+    '这是一条测试提醒。',
+    '',
+    '收到这条消息说明微信提醒已经配置成功，每天 21:00 会自动推送当天的打卡情况。',
+    '',
+    `去打卡 → ${siteUrl}`,
+  ].join('\n')
+
+  const r = await pushPlus(token, '【测试】打卡提醒已开通', content)
+  return jsonResponse({ ok: r.ok, status: r.status, raw: r.raw })
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
@@ -76,6 +121,12 @@ export default {
       return new Response(JSON.stringify(result, null, 2), {
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
       })
+    }
+
+    // 用户自助测试提醒：只推给自己，必须在静态资源 / SPA 回退之前
+    if (url.pathname === '/api/push/test-me') {
+      if (request.method !== 'POST') return new Response('method not allowed', { status: 405 })
+      return handleTestMe(request, env)
     }
 
     // Supabase 反代：必须放在静态资源 / SPA fallback 之前，否则会被当成页面路由
