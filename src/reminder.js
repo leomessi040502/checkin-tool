@@ -40,16 +40,34 @@ async function sbGet(env, path) {
 }
 
 /**
+ * 取 userId → push_token 映射
+ * 迁移 013 未执行时表不存在，这里降级为空集，避免整条定时任务失败
+ */
+async function fetchReminderTokens(env) {
+  try {
+    const rows = await sbGet(env, 'user_reminders?select=user_id,push_token')
+    const map = {}
+    rows.forEach((r) => {
+      if (r.push_token) map[r.user_id] = r.push_token
+    })
+    return map
+  } catch {
+    return {}
+  }
+}
+
+/**
  * 算出今天还有哪些人、有哪些分类没打卡
- * @returns {Array<{userId, username, pending, doneCount, total}>} 只返回「有遗漏」的人
+ * @returns {Array<{userId, username, pending, doneCount, total, pushToken}>} 只返回「有遗漏」的人
  */
 export async function buildReminders(env) {
   const today = beijingTodayStr()
 
-  const [profiles, categories, checkins] = await Promise.all([
+  const [profiles, categories, checkins, tokenByUser] = await Promise.all([
     sbGet(env, 'profiles?select=id,username'),
     sbGet(env, 'categories?select=id,name,icon,user_id&order=created_at'),
     sbGet(env, `checkins?select=user_id,category_id&checkin_date=eq.${today}`),
+    fetchReminderTokens(env),
   ])
 
   // 今天已经打过卡的分类，按用户归集
@@ -71,6 +89,7 @@ export async function buildReminders(env) {
         pending,
         doneCount: done.size,
         total: cats.length,
+        pushToken: tokenByUser[p.id] || null,
       }
     })
     // 全打完的人不推送
@@ -93,7 +112,7 @@ export function buildMessage(item, siteUrl) {
 }
 
 /** PushPlus：按用户各自的 token 一对一推送 */
-async function pushPlus(token, title, content) {
+export async function pushPlus(token, title, content) {
   const res = await fetch('https://www.pushplus.plus/send', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -130,17 +149,20 @@ async function pushWecom(webhook, content) {
 
 /**
  * 解析某个用户对应的 PushPlus token
- * PUSHPLUS_TOKENS 支持两种写法：
- *   1. JSON 映射：{"leomessi":"token1","另一个人":"token2"}
- *   2. 单个 token 字符串：所有人共用
+ * 优先级：
+ *   1. 本人登记在 user_reminders 表里的 token（item.pushToken）
+ *   2. env.PUSHPLUS_TOKENS 兜底：
+ *      - JSON 映射 {"用户名":"token"}（支持 "*" 通配）
+ *      - 或单个 token 字符串，所有人共用
  */
-export function resolveToken(env, username) {
+export function resolveToken(env, item) {
+  if (item?.pushToken) return item.pushToken
   const raw = (env.PUSHPLUS_TOKENS || '').trim()
   if (!raw) return null
   if (raw.startsWith('{')) {
     try {
       const map = JSON.parse(raw)
-      return map[username] || map['*'] || null
+      return map[item?.username] || map['*'] || null
     } catch {
       return null
     }
@@ -160,7 +182,7 @@ export async function runDailyReminder(env) {
   const missing = []
   if (!env.SUPABASE_URL) missing.push('SUPABASE_URL')
   if (!env.SUPABASE_SERVICE_ROLE_KEY) missing.push('SUPABASE_SERVICE_ROLE_KEY')
-  if (channel === 'pushplus' && !env.PUSHPLUS_TOKENS) missing.push('PUSHPLUS_TOKENS')
+  // PushPlus token 现在按人存在 user_reminders 表里，不再要求配置 PUSHPLUS_TOKENS
   if (channel === 'wecom' && !env.WECOM_WEBHOOK) missing.push('WECOM_WEBHOOK')
   if (missing.length > 0) {
     return { today, channel, error: `缺少环境变量：${missing.join(', ')}`, results: [] }
@@ -188,9 +210,10 @@ export async function runDailyReminder(env) {
       continue
     }
 
-    const token = resolveToken(env, item.username)
+    const token = resolveToken(env, item)
     if (!token) {
-      results.push({ username: item.username, channel, ok: false, error: '没找到对应的 PushPlus token' })
+      // 没开提醒是正常状态，不算失败，避免日志噪音
+      results.push({ username: item.username, channel, skipped: '未开启微信提醒' })
       continue
     }
     const r = await pushPlus(token, title, content)
