@@ -245,10 +245,11 @@ function ProfilePage() {
       setTokenInput('')
       showToast('已保存，可点「发一条测试提醒」验证', 'success')
     } catch (err) {
+      // 把数据库的真实错误码显示出来，便于定位（本项目仅两人自用）
       setReminderError(
         err?.message === 'NOT_PERSISTED'
           ? '保存未生效（数据库没有写进去），请重试'
-          : '保存失败，请重试',
+          : `保存失败：${err?.message || '未知错误'}`,
       )
     } finally {
       setSavingReminder(false)
