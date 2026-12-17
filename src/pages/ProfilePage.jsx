@@ -43,6 +43,7 @@ function ProfilePage() {
   const [reminderError, setReminderError] = useState('')
   const [savingReminder, setSavingReminder] = useState(false)
   const [testingReminder, setTestingReminder] = useState(false)
+  const [confirmDisable, setConfirmDisable] = useState(false)
 
   /** 查询当前用户的打卡统计（总数 + 各分类次数） */
   const fetchStats = useCallback(async () => {
@@ -229,18 +230,26 @@ function ProfilePage() {
 
     setSavingReminder(true)
     try {
-      const { error } = await withTimeoutToast(supabase
+      // 写完必须回读一次：只信任落库后的结果，避免「界面显示已开启、库里其实没写进去」
+      const { data, error } = await withTimeoutToast(supabase
         .from('user_reminders')
         .upsert(
           { user_id: user.id, push_token: token, updated_at: new Date().toISOString() },
           { onConflict: 'user_id' },
-        ))
+        )
+        .select('push_token')
+        .maybeSingle())
       if (error) throw error
-      setReminderToken(token)
+      if (!data?.push_token) throw new Error('NOT_PERSISTED')
+      setReminderToken(data.push_token)
       setTokenInput('')
       showToast('已保存，可点「发一条测试提醒」验证', 'success')
-    } catch {
-      setReminderError('保存失败，请重试')
+    } catch (err) {
+      setReminderError(
+        err?.message === 'NOT_PERSISTED'
+          ? '保存未生效（数据库没有写进去），请重试'
+          : '保存失败，请重试',
+      )
     } finally {
       setSavingReminder(false)
     }
@@ -291,6 +300,7 @@ function ProfilePage() {
       if (error) throw error
       setReminderToken(null)
       setShowReminderModal(false)
+      setConfirmDisable(false)
       showToast('已关闭微信提醒', 'success')
     } catch {
       setReminderError('关闭失败，请重试')
@@ -387,7 +397,7 @@ function ProfilePage() {
           </button>
           <button
             type="button"
-            onClick={() => { setTokenInput(''); setReminderError(''); setShowReminderModal(true) }}
+            onClick={() => { setTokenInput(''); setReminderError(''); setConfirmDisable(false); setShowReminderModal(true) }}
             className="flex w-full items-center justify-between rounded-lg border border-primary-200 bg-white px-3 py-3 text-sm text-ink-600 transition-colors hover:bg-primary-50"
           >
             <span>微信提醒</span>
@@ -625,15 +635,41 @@ function ProfilePage() {
               {testingReminder ? '发送中…' : '发一条测试提醒'}
             </button>
 
-            {reminderToken && (
+            {reminderToken && !confirmDisable && (
               <button
                 type="button"
-                onClick={handleDisableReminder}
+                onClick={() => setConfirmDisable(true)}
                 disabled={savingReminder}
                 className="mt-3 w-full text-center text-xs text-ink-400 underline transition-colors hover:text-red-500"
               >
                 关闭提醒
               </button>
+            )}
+
+            {reminderToken && confirmDisable && (
+              <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3">
+                <p className="mb-2 text-center text-xs text-ink-600">
+                  关闭后将不再推送每日提醒，确定吗？
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDisable(false)}
+                    disabled={savingReminder}
+                    className="flex-1 rounded-lg border border-primary-200 bg-white py-2 text-xs font-medium text-ink-600 transition-colors hover:bg-primary-50"
+                  >
+                    再想想
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDisableReminder}
+                    disabled={savingReminder}
+                    className="flex-1 rounded-lg bg-red-500 py-2 text-xs font-medium text-white transition-colors hover:bg-red-600"
+                  >
+                    {savingReminder ? '关闭中…' : '确认关闭'}
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         </div>
