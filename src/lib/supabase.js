@@ -21,7 +21,7 @@ const supabaseUrl = useProxy
 //   线上 → GitHub Actions 的 Variables/Secrets（见 .github/workflows/deploy.yml）
 // publishable(anon) key 设计上可公开、受 RLS 保护；CI 的 Verify build env 会先校验，
 // 因此生产缺配置时是构建失败，而不是上线后白屏。
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
+export const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
 
 if (!supabaseUrl) {
   throw new Error(

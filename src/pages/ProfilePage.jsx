@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-import { supabase } from '../lib/supabase'
+import { supabase, supabaseAnonKey } from '../lib/supabase'
 import { withTimeoutToast } from '../utils/apiWrapper'
 import { formatChineseDate } from '../utils/date'
+import { showToast } from '../components/Toast'
 
 function ProfilePage() {
   const { user, signOut, updateUsername, updatePassword, deleteAccount } = useAuth()
@@ -34,6 +35,14 @@ function ProfilePage() {
   const [deletePassword, setDeletePassword] = useState('')
   const [deleteError, setDeleteError] = useState('')
   const [deletingAccount, setDeletingAccount] = useState(false)
+
+  // 微信提醒状态
+  const [reminderToken, setReminderToken] = useState(null)
+  const [showReminderModal, setShowReminderModal] = useState(false)
+  const [tokenInput, setTokenInput] = useState('')
+  const [reminderError, setReminderError] = useState('')
+  const [savingReminder, setSavingReminder] = useState(false)
+  const [testingReminder, setTestingReminder] = useState(false)
 
   /** 查询当前用户的打卡统计（总数 + 各分类次数） */
   const fetchStats = useCallback(async () => {
@@ -77,14 +86,29 @@ function ProfilePage() {
     }
   }, [user])
 
+  /** 查询是否已登记微信提醒 token */
+  const fetchReminder = useCallback(async () => {
+    if (!user) return
+    try {
+      const { data } = await withTimeoutToast(supabase
+        .from('user_reminders')
+        .select('push_token')
+        .eq('user_id', user.id)
+        .maybeSingle())
+      setReminderToken(data?.push_token || null)
+    } catch {
+      // 迁移 013 未执行时按未开启处理
+    }
+  }, [user])
+
   useEffect(() => {
     const load = async () => {
       setLoading(true)
-      await Promise.all([fetchStats(), fetchProfile()])
+      await Promise.all([fetchStats(), fetchProfile(), fetchReminder()])
       setLoading(false)
     }
     load()
-  }, [fetchStats, fetchProfile])
+  }, [fetchStats, fetchProfile, fetchReminder])
 
   const handleLogout = async () => {
     setLoggingOut(true)
@@ -190,6 +214,91 @@ function ProfilePage() {
     }
   }
 
+  /** 保存微信提醒 token */
+  const handleSaveReminder = async () => {
+    setReminderError('')
+    const token = tokenInput.trim()
+    if (!token) {
+      setReminderError('请先粘贴 token')
+      return
+    }
+    if (token.length > 128) {
+      setReminderError('token 长度异常，请重新复制')
+      return
+    }
+
+    setSavingReminder(true)
+    try {
+      const { error } = await withTimeoutToast(supabase
+        .from('user_reminders')
+        .upsert(
+          { user_id: user.id, push_token: token, updated_at: new Date().toISOString() },
+          { onConflict: 'user_id' },
+        ))
+      if (error) throw error
+      setReminderToken(token)
+      setTokenInput('')
+      showToast('已保存，可点「发一条测试提醒」验证', 'success')
+    } catch {
+      setReminderError('保存失败，请重试')
+    } finally {
+      setSavingReminder(false)
+    }
+  }
+
+  /** 发一条测试提醒（只推给自己） */
+  const handleTestReminder = async () => {
+    setReminderError('')
+    setTestingReminder(true)
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session?.access_token) throw new Error('NO_SESSION')
+
+      const res = await fetch('/api/push/test-me', {
+        method: 'POST',
+        headers: {
+          apikey: supabaseAnonKey,
+          authorization: `Bearer ${session.access_token}`,
+        },
+      })
+      const text = await res.text()
+      let json = null
+      try {
+        json = JSON.parse(text)
+      } catch {
+        // 本地 dev 没有该接口（由 Worker 提供）
+        setReminderError('测试接口仅线上可用')
+        return
+      }
+      if (json.ok) showToast('已发送，请查看微信', 'success')
+      else setReminderError(json.error || '发送失败，请检查 token')
+    } catch {
+      setReminderError('发送失败，请重试')
+    } finally {
+      setTestingReminder(false)
+    }
+  }
+
+  /** 关闭提醒（删除 token） */
+  const handleDisableReminder = async () => {
+    setReminderError('')
+    setSavingReminder(true)
+    try {
+      const { error } = await withTimeoutToast(supabase
+        .from('user_reminders')
+        .delete()
+        .eq('user_id', user.id))
+      if (error) throw error
+      setReminderToken(null)
+      setShowReminderModal(false)
+      showToast('已关闭微信提醒', 'success')
+    } catch {
+      setReminderError('关闭失败，请重试')
+    } finally {
+      setSavingReminder(false)
+    }
+  }
+
   return (
     <div className="px-4 py-6">
       {/* 用户信息卡片 */}
@@ -275,6 +384,16 @@ function ProfilePage() {
           >
             <span>修改密码</span>
             <span className="text-ink-400">›</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => { setTokenInput(''); setReminderError(''); setShowReminderModal(true) }}
+            className="flex w-full items-center justify-between rounded-lg border border-primary-200 bg-white px-3 py-3 text-sm text-ink-600 transition-colors hover:bg-primary-50"
+          >
+            <span>微信提醒</span>
+            <span className={reminderToken ? 'text-xs text-success-600' : 'text-ink-400'}>
+              {reminderToken ? '已开启' : '未开启 ›'}
+            </span>
           </button>
         </div>
       </div>
@@ -434,6 +553,88 @@ function ProfilePage() {
                 {updatingPassword ? '保存中…' : '确认'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 微信提醒弹窗 */}
+      {showReminderModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-6"
+          onClick={() => !savingReminder && setShowReminderModal(false)}
+        >
+          <div
+            className="w-full max-w-xs rounded-2xl bg-white p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="mb-2 text-center text-base font-bold text-ink-900">微信提醒</h3>
+            <p className="mb-3 text-center text-xs text-ink-400">
+              开通后每天 21:00 会推送当天还没打卡的项目
+            </p>
+
+            <ol className="mb-3 space-y-1 rounded-lg bg-primary-50 px-3 py-2.5 text-xs text-ink-600">
+              <li>1. 微信搜索并关注「PushPlus 推送加」公众号</li>
+              <li>2. 在公众号里复制它给你的 token</li>
+              <li>3. 粘贴到下面保存，再点「发一条测试提醒」</li>
+            </ol>
+
+            <input
+              type="text"
+              value={tokenInput}
+              onChange={(e) => { setTokenInput(e.target.value); setReminderError('') }}
+              maxLength={128}
+              placeholder={reminderToken ? '已保存，留空则不修改' : '粘贴 token'}
+              className="w-full rounded-lg border border-primary-200 px-3 py-2.5 text-sm outline-none focus:border-primary-500"
+            />
+
+            {reminderError && (
+              <p className="mt-2 text-xs text-red-500">{reminderError}</p>
+            )}
+
+            <div className="mt-3 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setShowReminderModal(false)}
+                disabled={savingReminder}
+                className="flex-1 rounded-lg border border-primary-200 bg-white py-2.5 text-sm font-medium text-ink-600 transition-colors hover:bg-primary-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveReminder}
+                disabled={savingReminder}
+                className={`flex-1 rounded-lg py-2.5 text-sm font-medium text-white transition-colors ${
+                  savingReminder ? 'cursor-not-allowed bg-primary-300' : 'bg-primary-500 hover:bg-primary-600'
+                }`}
+              >
+                {savingReminder ? '保存中…' : '保存'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleTestReminder}
+              disabled={testingReminder || !reminderToken}
+              className={`mt-2 w-full rounded-lg border py-2.5 text-sm font-medium transition-colors ${
+                testingReminder || !reminderToken
+                  ? 'cursor-not-allowed border-primary-200 text-ink-400'
+                  : 'border-primary-300 text-primary-700 hover:bg-primary-50'
+              }`}
+            >
+              {testingReminder ? '发送中…' : '发一条测试提醒'}
+            </button>
+
+            {reminderToken && (
+              <button
+                type="button"
+                onClick={handleDisableReminder}
+                disabled={savingReminder}
+                className="mt-3 w-full text-center text-xs text-ink-400 underline transition-colors hover:text-red-500"
+              >
+                关闭提醒
+              </button>
+            )}
           </div>
         </div>
       )}
